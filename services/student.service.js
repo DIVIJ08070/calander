@@ -5,7 +5,7 @@ const ApiSuccess = require('../utils/response/ApiSuccess.util');
 const ApiError = require('../utils/response/ApiError.util');
 const {verifyGoogleToken} = require('../utils/authentication/verifyLoginToken.auth');
 const offerService = require('./offer.service');
-
+const calendarService = require('./calendar.service'); // Import the calendar service
 
 // CREATE a new student
 const addNewStudent = async (_studentData) => {
@@ -169,31 +169,6 @@ const validateStudent = async (_idToken) => {
     return new ApiSuccess(200, "Student validation successful", {tokens: tokens});
 }
 
-// const validateStudent = async (_email, _idToken) => {
-
-//     if(!_email && !_password){
-//         throw new ApiError(400, "Empty credentials", "credentails are empty");
-//     }
-
-//     console.log(_email,_password);
-
-
-//     const studentRes = await retriveStudentByEmail(_email);
-
-//     const student = studentRes.data.student;
-
-//     const status = await student.comparePassword(_password);
-
-//     if(!status){
-//         throw new ApiError(400, "Invalid credentials", "credentail is Invalid");
-//     }
-
-//     const tokens = await student.generateTokens();
-
-//     return new ApiSuccess(200, "Student validation succesfull", {tokens: tokens});
-
-// }
-
 const removeToken = async (_id) => {
 
     const studentRes = await retriveStudent(_id);
@@ -217,8 +192,8 @@ const applyForOffer = async (_studentId, _offerId) => {
     const studentRes = await retriveStudent(_studentId);
     let student = studentRes.data.student;
 
-    //check if already applied
-    const alreadyApplied = student.applied.some(application => application.offer.toString() === _offerId);
+    // Corrected: Check academic_details.applied for existing applications
+    const alreadyApplied = student.academic_details.applied.some(offerId => offerId.toString() === _offerId);
     if(alreadyApplied){
         throw new ApiError(400, 'Already applied for this offer', 'Duplicate application');
     }
@@ -226,19 +201,35 @@ const applyForOffer = async (_studentId, _offerId) => {
     const offerRes = await offerService.retriveOffer(_offerId);
     let offer = offerRes.data.offer;
 
-    //validate stundent
-    // if(offer.criteria.gender == student.gender)
+    // Update student's academic details with the new applied offer
+    student.academic_details.applied.push(_offerId);
+    await student.academic_details.save();
+    
+    // --- START: GOOGLE CALENDAR INTEGRATION ---
+    try {
+        // Recommendation: Add a `driveDate` field to your Offer model for the actual event date.
+        // Using a placeholder date for now (e.g., 7 days from application).
+        const driveDate = offer.driveDate || new Date(new Date().setDate(new Date().getDate() + 7));
 
-    //update student applied array
-    student.applied.push({offer: _offerId});
-    await student.save();
+        const eventDetails = {
+            summary: `Application Submitted: ${offer.company.name}`,
+            description: `Your application for the ${offer.role} position has been received. The placement drive is scheduled for the date of this event. You will be notified of any changes.`,
+            startDateTime: driveDate.toISOString(),
+            endDateTime: new Date(driveDate.getTime() + 60 * 60 * 1000).toISOString(), // Assumes a 1-hour event
+        };
+        
+        // Asynchronously create the calendar event. We don't wait for it to complete
+        // to ensure the application process isn't blocked by a calendar API failure.
+        calendarService.createEventForStudent(student, eventDetails);
 
-    //update offer applied 
-    offer.applied.push({student: _studentId});
-    await offer.save();
+    } catch (error) {
+        // Log the error but do not throw, so the main operation can succeed.
+        console.error(`[Calendar Service] Failed to create event for student ${_studentId} and offer ${_offerId}:`, error.message);
+    }
+    // --- END: GOOGLE CALENDAR INTEGRATION ---
 
-    //return success
+    // Return success response
     return new ApiSuccess(200, 'Applied for offer successfully', {student: student, offer: offer});
-
 }
+
 module.exports = {addNewStudent, retriveStudent, retriveAllStudents, updateStudent, validateStudent, removeToken, refreshTokens, applyForOffer, retriveStudentByEmail};
